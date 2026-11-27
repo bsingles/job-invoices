@@ -126,7 +126,7 @@
   function importEntries(pc, text) {
     const d = readFile(text, 'entries');
     if (!Array.isArray(d.entries)) throw new Error('The file has no entries.');
-    const r = { added: 0, updated: 0, unchanged: 0, older: 0, invoiced: [], deleted: 0, invalid: [] };
+    const r = { exportedAt: Number(d.createdAt) || 0, added: 0, updated: 0, unchanged: 0, older: 0, invoiced: [], deleted: 0, invalid: [] };
     for (const raw of d.entries) {
       const e = cleanEntry(raw || {});
       e.prior = null;
@@ -151,9 +151,21 @@
     if (padState.clientsAt && Number(d.createdAt) < padState.clientsAt) throw new Error('This client list is older than the one on this iPad. Save a new one on the PC.');
     const clients = d.clients.map((c) => ({ id: String(c.id), name: String(c.name), locations: (c.locations || []).map((l) => ({ name: String(l?.name ?? ''), miles: String(l?.miles ?? '') })) }));
     if (clients.some((c) => c.locations.some((l) => !l.name || scaled(l.miles, 1) === null))) throw new Error('A job site in this file is missing its name or miles.');
+    /* The iPad is brought in line with the newest list. The counts describe only what changed. */
+    const r = { total: clients.length, newClients: 0, newSites: 0, changed: 0, removed: 0 };
+    for (const c of clients) {
+      const old = padState.clients.find((x) => x.id === c.id);
+      if (!old) r.newClients++; else if (old.name !== c.name) r.changed++;
+      for (const l of c.locations) {
+        const was = old?.locations.find((x) => x.name === l.name);
+        if (!was) r.newSites++; else if (was.miles !== l.miles) r.changed++;
+      }
+      if (old) r.removed += old.locations.filter((x) => !c.locations.some((l) => l.name === x.name)).length;
+    }
+    r.removed += padState.clients.filter((x) => !clients.some((c) => c.id === x.id)).length;
     padState.clients = clients;
     padState.clientsAt = Number(d.createdAt) || 0;
-    return padState.clients.length;
+    return r;
   }
 
   function mileageRows(pc, year, clientId) {

@@ -85,6 +85,19 @@ test('import rejects bad rows, unknown clients and wrong files', () => {
   assert.throws(() => C.importEntries(pcWith([]), 'nope'), /could not be read/);
   assert.throws(() => C.importEntries(pcWith([]), C.makeFile('clients', {})), /Wrong file/);
 });
+test('client list reports only what changed', () => {
+  const p = C.newPad(), load = (at, clients) => C.importClientList(p, C.makeFile('clients', { createdAt: at, clients }));
+  assert.deepStrictEqual(load(1, [client()]), { total: 1, newClients: 1, newSites: 1, changed: 0, removed: 0 });
+  assert.deepStrictEqual(load(2, [client()]), { total: 1, newClients: 0, newSites: 0, changed: 0, removed: 0 });
+  assert.deepStrictEqual(load(3, [client({ locations: [{ name: 'Site A', miles: '40' }, { name: 'B', miles: '1' }] }), client({ id: 'c2' })]), { total: 2, newClients: 1, newSites: 2, changed: 1, removed: 0 });
+  assert.deepStrictEqual(load(4, [client({ id: 'c2' })]), { total: 1, newClients: 0, newSites: 0, changed: 0, removed: 1 });
+});
+test('a full snapshot adds only the entries the PC does not have', () => {
+  const pc = pcWith([]);
+  C.importEntries(pc, file([entry()]));
+  const r = C.importEntries(pc, file([entry(), entry({ id: 'e2' })]));
+  assert.deepStrictEqual([r.added, r.unchanged, pc.entries.length], [1, 1, 2]);
+});
 test('older client list is refused', () => {
   const p = C.newPad();
   C.importClientList(p, C.makeFile('clients', { createdAt: 20, clients: [client()] }));

@@ -34,24 +34,36 @@ Sign in with the Windows user name and password. A PIN will not work.
 3. Do not set the browser to clear site data on exit. Clearing site data **erases your records**.
 4. **Settings and backup:** enter your business details.
 5. **Clients:** add each client, rates, invoice numbering, and job locations with miles per trip.
-6. **Clients → Save client list for iPad.** Move that file into the shared folder.
+6. **Clients → Save client list for iPad.** The first time, save it as `clients.json` in the shared folder.
+   Edge and Chrome remember that file and replace it on later clicks (they may ask you to allow it).
 
 ### 4. iPad
 1. While online, open the address in Safari.
 2. **Share → Add to Home Screen.**
 3. Open it **from the new icon**, then choose **iPad**. Always use the icon; Safari can keep separate data.
 4. Wait for **Ready for offline use** at the bottom.
-5. **Load client list** and pick the file from the shared folder.
+5. **Load client list** and pick `clients.json` from the shared folder.
 
 ## Trial run (do this before relying on it)
 1. Turn on Airplane Mode, close the app fully, reopen it, and save a test entry.
 2. Close and reopen again. The entry should still be there.
-3. Back home: **Export new entries → Save to Files →** the shared folder. Check that the file arrived.
+3. Back home: **Export entries → Save to Files →** the shared folder. Check that `entries.json` arrived.
    If no share sheet appears, the file goes to the iPad's Downloads; move it to the shared folder in Files.
-4. PC: **Entries → Import iPad file.** Import it a second time; nothing should duplicate.
+4. PC: **Entries → Import iPad entries.** Choose `entries.json` the first time. Import it a second time;
+   nothing should duplicate.
+   Then export again from the iPad and choose **Replace**. Check there is still only one `entries.json`.
 5. Create a draft, use **Print / Save as PDF** (choose "Save as PDF" as the printer), then delete the draft.
 6. Delete the test entry on the PC. On the iPad, after a PC backup, use **Remove exported entries from iPad**.
 7. Save a backup, and check the file is where you expect.
+
+## The two transfer files
+- `clients.json` (PC → iPad) and `entries.json` (iPad → PC) are replaced each time.
+- Each `entries.json` holds **every entry still on the iPad**. The PC adds only new or changed ones, so
+  replacing the file before importing does not lose entries that are still on the iPad.
+- On the iPad choose **Replace**, not **Keep Both**. The PC shows the file's export time after import;
+  if it is old, check the folder for a second copy such as `entries 2.json`.
+- The iPad cannot read the folder by itself: tap **Load new client list** and choose `clients.json`.
+- Backups keep dated names on purpose, so one bad save cannot replace your only good copy.
 
 ## Routine
 - **Job site:** enter work.

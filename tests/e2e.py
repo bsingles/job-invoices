@@ -13,6 +13,8 @@ errors = []
 
 def device(browser, button, size):
     ctx = browser.new_context(accept_downloads=True, viewport=size)
+    # the main flow covers browsers without direct file access; linked files are tested separately below
+    ctx.add_init_script("if (!sessionStorage.getItem('linked')) { delete window.showSaveFilePicker; delete window.showOpenFilePicker; }")
     page = ctx.new_page()
     page.on('pageerror', lambda e: errors.append(str(e)))
     page.on('console', lambda m: m.type == 'error' and errors.append(m.text))
@@ -80,12 +82,12 @@ with sync_playwright() as pw:
     expect(box(pad, 'trip')).to_be_checked(); btn(pad, 'Clear').click()
     pad.reload(); expect(pad.get_by_text('2 not exported')).to_be_visible()
     pad.screenshot(path=str(tmp / 'ipad.png'), full_page=True)
-    entries = save_file(pad, 'Export new entries', 'entries.json'); flash(pad, '2 entry(ies) exported')
+    entries = save_file(pad, 'Export entries', 'entries.json'); flash(pad, 'entries.json created with 2 entry(ies)')
     expect(pad.get_by_text('0 not exported')).to_be_visible()
 
     # PC: import twice, invoice, send, pay
-    btn(pc, 'Entries').click(); load_file(pc, 'Import iPad file', entries); flash(pc, '2 new')
-    load_file(pc, 'Import iPad file', entries); flash(pc, '0 new, 0 updated, 2 unchanged')
+    btn(pc, 'Entries').click(); load_file(pc, 'Import iPad entries', entries); flash(pc, '2 new')
+    load_file(pc, 'Import iPad entries', entries); flash(pc, '0 new, 0 updated, 2 unchanged')
     btn(pc, 'Create invoice').click(); box(pc, 'rangeClient').select_option(label='Alpha')
     expect(pc.locator('.total')).to_have_text('Total $370.95')
     btn(pc, 'Create draft invoice').click(); flash(pc, 'Draft A-101 created')
@@ -116,6 +118,39 @@ with sync_playwright() as pw:
     pc2x, pc2 = device(b, 'PC (invoicing)', {'width': 1300, 'height': 900})
     btn(pc2, 'Settings and backup').click(); load_file(pc2, 'Restore from backup', backup); flash(pc2, 'Backup restored')
     pc2.reload(); btn(pc2, 'Invoices').click(); expect(pc2.get_by_role('cell', name='A-101', exact=True)).to_be_visible()
+    # fixed names
+    for path, expected in [(clients, 'clients.json'), (entries, 'entries.json')]:
+        assert path.endswith(expected)
+    # linked files: pick once, then one click re-reads / replaces the same file (real file handles)
+    lx, lp = device(b, 'PC (invoicing)', {'width': 1300, 'height': 900})
+    btn(lp, 'Settings and backup').click(); load_file(lp, 'Restore from backup', backup); flash(lp, 'Backup restored')
+    lp.evaluate("""() => sessionStorage.setItem('linked', '1')""")
+    lx.add_init_script("""
+      window.picks = 0;
+      const get = async (n) => (await navigator.storage.getDirectory()).getFileHandle(n, { create: true });
+      window.showSaveFilePicker = async (o) => { window.picks++; return get(o.suggestedName); };
+      window.showOpenFilePicker = async () => { window.picks++; return [await get('entries.json')]; };
+    """)
+    lp.reload()
+    put = """async (t) => { const h = await (await navigator.storage.getDirectory()).getFileHandle('entries.json', { create: true }); const w = await h.createWritable(); await w.write(t); await w.close(); }"""
+    read = """async () => (await (await (await navigator.storage.getDirectory()).getFileHandle('clients.json')).getFile()).text()"""
+    first = open(entries).read()
+    lp.evaluate(put, first); btn(lp, 'Import iPad entries').click(); flash(lp, '0 new, 0 updated, 2 unchanged'); assert lp.evaluate('window.picks') == 1
+    import json
+    d = json.loads(first); extra = dict(d['entries'][0], id='extra', date='2026-11-20'); d['entries'].append(extra); d['createdAt'] += 1000
+    lp.evaluate(put, json.dumps(d)); lp.reload(); btn(lp, 'Import iPad entries').click(); flash(lp, '1 new, 0 updated, 2 unchanged'); assert lp.evaluate('window.picks') == 0
+    btn(lp, 'Clients').click(); btn(lp, 'Save client list for iPad').click(); flash(lp, 'clients.json saved'); one = lp.evaluate(read)
+    btn(lp, 'Alpha').click(); box(lp, 'newLocation').fill('Added Site'); box(lp, 'newMiles').fill('5'); btn(lp, 'Add location').click(); flash(lp, 'Location added')
+    btn(lp, 'Save client list for iPad').click(); flash(lp, 'clients.json saved'); two = lp.evaluate(read)
+    assert 'Added Site' in two and 'Added Site' not in one and lp.evaluate('window.picks') == 1
+    # the iPad reports only what is new
+    padx.set_offline(False); pad.reload()
+    newer = tmp / 'clients.json'; newer.write_text(two)
+    load_file(pad, 'Load new client list', str(newer)); flash(pad, 'New: 0 client(s), 1 job site(s)')
+    load_file(pad, 'Load new client list', str(newer)); flash(pad, 'No changes')
+    # a second export is a complete copy under the same name
+    again = save_file(pad, 'Export entries', 'entries.json')
+    assert len(json.loads(open(again).read())['entries']) == 2
     # two windows must not silently overwrite each other
     other = pcx.new_page(); other.goto(URL); btn(other, 'Settings and backup').click(); btn(other, 'Save business details').click(); flash(other, 'saved')
     btn(pc, 'Save business details').click(); flash(pc, 'another window')

@@ -51,7 +51,10 @@
     document.body.append(a); a.click(); a.remove();
     setTimeout(() => URL.revokeObjectURL(url), 60000);
   }
-  /* iPad: open the share sheet (Save to Files → PC folder). Elsewhere: download. */
+  /* Transfers always use the same two names, so old copies do not pile up. */
+  const CLIENT_FILE = 'clients.json', ENTRY_FILE = 'entries.json';
+
+  /* iPad: open the share sheet (Save to Files → PC folder → Replace). */
   async function shareOrDownload(name, text) {
     const f = new File([text], name, { type: 'application/json' });
     if (mode === 'pad' && navigator.canShare?.({ files: [f] })) {
@@ -60,6 +63,58 @@
     }
     download(name, text);
     return 'downloaded';
+  }
+
+  /* PC (Edge or Chrome): remember the chosen file, then read or replace it with one click. */
+  const links = { clients: null, entries: null };
+  const canLink = () => !!(window.showSaveFilePicker && window.showOpenFilePicker);
+  const types = [{ description: 'Job Invoices file', accept: { 'application/json': ['.json'] } }];
+  async function remember(key, handle) {
+    links[key] = handle;
+    await window.Store.put('file-' + key, handle).catch(() => { /* still works until the app is closed */ });
+  }
+  async function allowed(handle, access) {
+    if (!handle.requestPermission) return true;
+    return (await handle.requestPermission({ mode: access })) === 'granted';
+  }
+  function checkName(handle, name) {
+    if (handle.name !== name) throw new Error(`Choose the file named ${name}. You chose ${handle.name}.`);
+  }
+  async function writeClientFile(text, chooseNew) {
+    let handle = chooseNew ? null : links.clients;
+    try {
+      if (!handle) {
+        handle = await window.showSaveFilePicker({ suggestedName: CLIENT_FILE, types });
+        checkName(handle, CLIENT_FILE);
+      }
+      if (!(await allowed(handle, 'readwrite'))) return say('The file was not saved because access was not allowed.', true);
+      const out = await handle.createWritable();
+      await out.write(text);
+      await out.close();
+      await remember('clients', handle);
+      render();
+      say(`${CLIENT_FILE} saved. On the iPad, tap “Load client list” and choose it.`);
+    } catch (e) {
+      if (e.name === 'AbortError') return say('Save cancelled. The file was not changed.', true);
+      say(`Could not save ${CLIENT_FILE}: ${e.message} Try “Change client file location”.`, true);
+    }
+  }
+  async function readEntryFile(onText, chooseNew) {
+    let handle = chooseNew ? null : links.entries;
+    try {
+      if (!handle) {
+        [handle] = await window.showOpenFilePicker({ types });
+        checkName(handle, ENTRY_FILE);
+      }
+      if (!(await allowed(handle, 'read'))) return say('Nothing was imported because access was not allowed.', true);
+      const text = await (await handle.getFile()).text();
+      C.readFile(text, 'entries'); // only remember a file that really holds entries
+      await remember('entries', handle);
+      await onText(text);
+    } catch (e) {
+      if (e.name === 'AbortError') return;
+      say(e.name === 'NotFoundError' ? `${ENTRY_FILE} was not found. Export it from the iPad again, or use “Change entry file location”.` : e.message, true);
+    }
   }
   const picker = (text, onText, cls) => {
     const file = h('input', { type: 'file', accept: '.json,application/json', class: 'hidden', onchange: async () => { const f = file.files[0]; file.value = ''; if (f) { try { await onText(await f.text()); } catch (e) { say(e.message, true); } } } });
@@ -142,26 +197,32 @@
 
   /* ---------- iPad ---------- */
   function padView() {
-    const loadClients = picker(S.clients.length ? 'Load new client list' : 'Load client list', (text) => commit((s) => { const n = C.importClientList(s, text); ui.form = null; return n; }, (n) => `Loaded ${n} client(s) and their locations.`), S.clients.length ? '' : 'primary');
-    if (!S.clients.length) return [h('section', { class: 'card' }, h('h2', {}, 'Set up this iPad'), h('p', {}, 'On the PC, open Clients and choose “Save client list for iPad”. Save it in the shared folder, then load it here.'), loadClients)];
+    const loadClients = picker(S.clients.length ? 'Load new client list' : 'Load client list', (text) => {
+      if (S.clientsAt && C.readFile(text, 'clients').createdAt === S.clientsAt) return say('No changes. This client list is already loaded.');
+      return commit((s) => { const r = C.importClientList(s, text); ui.form = null; return r; }, (r) => `Loaded ${r.total} client(s). New: ${r.newClients} client(s), ${r.newSites} job site(s). Changed: ${r.changed}. Removed: ${r.removed}.`);
+    }, S.clients.length ? '' : 'primary');
+    if (!S.clients.length) return [h('section', { class: 'card' }, h('h2', {}, 'Set up this iPad'), h('p', {}, 'On the PC, open Clients and choose “Save client list for iPad”. Save clients.json in the shared folder, then load it here.'), loadClients)];
     if (!ui.form) {
       try { ui.form = JSON.parse(localStorage.getItem(draftKey)); } catch { /* optional */ }
       if (!ui.form || !S.clients.some((c) => c.id === ui.form.clientId)) ui.form = blankForm();
     }
     const pending = S.entries.filter((e) => !e.exported);
-    const send = async (list) => {
-      if (!list.length) return say('Nothing to export.');
-      const sent = list.map((e) => [e.id, e.updatedAt]);
-      const how = await shareOrDownload(`entries-${stamp()}.json`, C.makeFile('entries', { entries: list.map(({ exported, ...e }) => e) }));
+    /* Every export holds ALL entries still on the iPad, so replacing the file never drops one. */
+    const send = async () => {
+      if (!S.entries.length) return say('There are no entries to export. The file was not changed.');
+      const sent = S.entries.map((e) => [e.id, e.updatedAt]);
+      const added = pending.length;
+      const how = await shareOrDownload(ENTRY_FILE, C.makeFile('entries', { createdAt: Date.now(), entries: S.entries.map(({ exported, ...e }) => e) }));
       if (how === 'cancelled') return say('Export cancelled. Nothing was marked as exported.', true);
-      await commit((s) => { for (const e of s.entries) if (sent.some(([id, at]) => id === e.id && at === e.updatedAt)) e.exported = true; }, `${list.length} entry(ies) exported. Check that the file is in the PC folder, then import it on the PC.`);
+      await commit((s) => { for (const e of s.entries) if (sent.some(([id, at]) => id === e.id && at === e.updatedAt)) e.exported = true; }, `${ENTRY_FILE} created with ${sent.length} entry(ies), ${added} not exported before. Choose Replace if asked, then check the file in the PC folder before importing.`);
     };
     const nameOf = (id) => S.clients.find((c) => c.id === id)?.name || '';
     return [
       entryForm(() => { ui.form = blankForm(ui.form.clientId); }),
       h('section', { class: 'card' },
         h('h2', {}, `On this iPad: ${pending.length} not exported`),
-        h('div', { class: 'row wrap' }, btn('Export new entries', () => send(pending), 'primary'), btn('Export all again', () => send(S.entries)), loadClients),
+        h('div', { class: 'row wrap' }, btn('Export entries', send, 'primary'), loadClients),
+        h('p', { class: 'muted' }, 'Always saves entries.json with every entry listed here. If asked, choose Replace, not Keep Both. The PC adds only new or changed entries.'),
         table(['Date', 'Client and location', 'Work', 'Miles', 'Export', ''], [...S.entries].sort(newestFirst).map((e) => [
           C.showDate(e.date), [nameOf(e.clientId), h('br'), e.location], workText(e), milesText(e), e.exported ? 'Exported' : h('strong', {}, 'Not yet'),
           h('div', { class: 'row' }, btn('Edit', () => { ui.form = structuredClone(e); keepDraft(); render(); scrollTo(0, 0); }),
@@ -176,12 +237,15 @@
   const go = (tab) => { ui.tab = tab; ui.form = null; say(''); render(); };
 
   function entriesTab() {
-    const doImport = picker('Import iPad file', (text) => commit((s) => C.importEntries(s, text), (r) =>
-      `Import: ${r.added} new, ${r.updated} updated, ${r.unchanged} unchanged.` +
+    const runImport = (text) => commit((s) => C.importEntries(s, text), (r) =>
+      (r.exportedAt ? `File exported ${new Date(r.exportedAt).toLocaleString()}. ` : '') + `Import: ${r.added} new, ${r.updated} updated, ${r.unchanged} unchanged.` +
       (r.older ? ` ${r.older} skipped because the PC copy is newer.` : '') +
       (r.deleted ? ` ${r.deleted} skipped because you deleted them on the PC.` : '') +
       (r.invoiced.length ? ` NOT applied (already billed): ${r.invoiced.join(', ')}. To change one, delete or void its invoice, then import again.` : '') +
-      (r.invalid.length ? ` NOT imported: ${r.invalid.join(' | ')}` : '')), 'primary');
+      (r.invalid.length ? ` NOT imported: ${r.invalid.join(' | ')}` : ''));
+    const doImport = canLink()
+      ? [btn('Import iPad entries', () => readEntryFile(runImport), 'primary'), links.entries && btn('Change entry file location', () => readEntryFile(runImport, true))]
+      : picker('Import iPad entries', runImport, 'primary');
     const rows = [...S.entries].sort(newestFirst).filter((e) => ui.filter === 'All' || C.entryStatus(S, e) === ui.filter).map((e) => {
       const inv = C.invoiceFor(S, e.id);
       return [C.showDate(e.date), clientName(e.clientId), [e.location, h('br'), e.desc], workText(e), milesText(e), feesText(e), h('strong', {}, C.entryStatus(S, e)),
@@ -283,10 +347,17 @@
 
   function clientsTab() {
     const c = S.clients.find((x) => x.id === ui.clientId) || S.clients[0];
-    const saveList = () => download(`clients-${stamp()}.json`, C.makeFile('clients', { createdAt: Date.now(), clients: S.clients.map(({ id, name, locations }) => ({ id, name, locations })) }));
+    const saveList = async (chooseNew) => {
+      await queue; // include a field that was still saving when the button was clicked
+      const text = C.makeFile('clients', { createdAt: Date.now(), clients: S.clients.map(({ id, name, locations }) => ({ id, name, locations })) });
+      if (canLink()) return writeClientFile(text, chooseNew);
+      download(CLIENT_FILE, text);
+      say('clients.json downloaded. Move it to the shared folder and replace the old one.');
+    };
     const top = h('div', { class: 'row wrap' }, S.clients.map((x) => btn(x.name, () => { ui.clientId = x.id; say(''); render(); }, x === c ? 'on' : '')),
       btn('+ Add client', () => { const id = uid(); commit((s) => { s.clients.push({ id, name: 'New client', address: '', email: '', rate: '', mileRate: '', terms: '30', prefix: 'INV-', next: '1', locations: [] }); ui.clientId = id; }, 'Client added. Enter the details below.'); }),
-      S.clients.length > 0 && btn('Save client list for iPad', () => { saveList(); say('Client list saved to Downloads (or the folder you chose). Put it in the shared folder, then load it on the iPad.'); }, 'primary'));
+      S.clients.length > 0 && btn('Save client list for iPad', () => saveList(), 'primary'),
+      S.clients.length > 0 && canLink() && links.clients && btn('Change client file location', () => saveList(true)));
     if (!c) return top;
     const edit = (key, label, type = 'text') => field(label, h('input', { type: 'text', inputmode: type === 'number' ? 'decimal' : null, name: key, value: c[key], onchange: (e) => {
       const v = e.target.value.trim();
@@ -363,6 +434,7 @@
   (async () => {
     const slow = setTimeout(() => { if (!main.childElementCount) say('Still opening your saved data. Close the app fully and open it again. Do not clear website data, which would erase your entries.', true); }, 4000);
     try {
+      for (const key of Object.keys(links)) links[key] = (await window.Store.get('file-' + key).catch(() => null)) || null;
       const saved = await window.Store.get('mode');
       if (saved) await choose(saved); else render();
       clearTimeout(slow);
